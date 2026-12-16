@@ -1,4 +1,3 @@
-
 import streamlit as st
 import pandas as pd
 import numpy as np
@@ -6,252 +5,151 @@ import joblib
 import matplotlib.pyplot as plt
 from pathlib import Path
 
-# Page configuration
-st.set_page_config(
-    page_title="Air Quality Prediction",
-    page_icon="🌍",
-    layout="wide"
-)
+st.set_page_config(page_title="Air Quality Analysis & Prediction", page_icon="🌍", layout="wide")
 
-# Load trained ML model
 @st.cache_resource
-def load_model():
-    package = joblib.load("pm25_model.joblib")
-    return package["model"], package["features"]
+def load_package():
+    return joblib.load("air_quality_models.joblib")
 
 try:
-    model, features = load_model()
-except Exception as e:
-    st.error(f"Could not load model: {e}")
+    package = load_package()
+    models = package["models"]
+    features = package["features"]
+    metrics = package["metrics"]
+except Exception as exc:
+    st.error(f"Could not load air_quality_models.joblib: {exc}")
     st.stop()
 
-# Header
+TARGETS = {
+    "PM2.5": {"unit": "µg/m³", "current": "PM2.5_current"},
+    "PM10": {"unit": "µg/m³", "current": "PM10_current"},
+    "Relative Humidity": {"unit": "%", "current": "Relative Humidity_current"}
+}
 st.title("🌍 Air Quality Analysis & Prediction")
 st.caption("Bengaluru | Peenya CPCB Monitoring Station | 2024–2025")
+st.info("This application provides separate one-hour-ahead forecasts for PM2.5, PM10 and Relative Humidity using historical CPCB observations.")
 
-st.info(
-    "This application analyzes historical air quality data "
-    "and predicts PM2.5 concentration one hour ahead."
-)
+page = st.sidebar.radio("Navigation", ["Dashboard", "Air Quality Prediction", "Data Analysis", "Model Performance"])
 
-# Sidebar navigation
-page = st.sidebar.radio(
-    "Navigation",
-    ["Dashboard", "PM2.5 Prediction", "Data Analysis", "Model Performance"]
-)
-
-# Dashboard
 if page == "Dashboard":
-
     st.header("Air Quality Dashboard")
-
-    col1, col2, col3 = st.columns(3)
-
-    col1.metric("Average PM2.5", "28.37 µg/m³")
-    col2.metric("Maximum PM2.5", "226.85 µg/m³")
-    col3.metric("Minimum PM2.5", "0.01 µg/m³")
-
-    st.subheader("Project Overview")
-
-    st.write("""
-    - **Location:** Peenya, Bengaluru
-    - **Data source:** CPCB monitoring station dataset
-    - **Prediction target:** PM2.5 concentration
-    - **Forecast horizon:** One hour ahead
-    - **Machine learning model:** Improved Linear Regression
+    st.write("The project now contains three independent forecasting models.")
+    st.markdown("""
+    - **PM2.5:** fine particulate matter concentration
+    - **PM10:** particulate matter concentration
+    - **Relative Humidity:** percentage of moisture in the air
+    - **Forecast horizon:** one hour ahead
+    - **Input history:** latest four 15-minute observations for each variable
     """)
+    st.subheader("Dataset summary")
+    st.caption("Values below are calculated from the uploaded project dataset during model development; they are not live readings.")
+    cols = st.columns(3)
+    for c, (name, info) in zip(cols, TARGETS.items()):
+        c.metric(name, info["unit"])
+    st.warning("Predictions are model estimates, not live CPCB readings or official AQI values.")
 
-    st.warning(
-        "These summary statistics describe the project dataset. "
-        "They are not live air-quality readings."
-    )
+elif page == "Air Quality Prediction":
+    st.header("One-Hour-Ahead Forecasts")
+    st.write("Enter the latest observation and the three previous 15-minute observations for each variable.")
+    defaults = {
+        "PM2.5": [28.0, 27.0, 26.0, 25.0],
+        "PM10": [69.0, 68.0, 67.0, 66.0],
+        "Relative Humidity": [70.0, 71.0, 72.0, 73.0]
+    }
+    values = {}
+    for name, info in TARGETS.items():
+        with st.expander(f"{name} readings", expanded=True):
+            cols = st.columns(4)
+            labels = ["Current", "15 min ago", "30 min ago", "45 min ago"]
+            vals = []
+            for i, (c, label) in enumerate(zip(cols, labels)):
+                vals.append(c.number_input(
+                    f"{label} ({info['unit']})",
+                    min_value=0.0, value=float(defaults[name][i]),
+                    key=f"{name}_{i}"
+                ))
+            values[name] = vals
 
-# Prediction
-elif page == "PM2.5 Prediction":
+    observation_date = st.date_input("Current observation date")
+    observation_time = st.time_input("Current observation time", value=pd.Timestamp("12:00").time())
 
-    st.header("One-Hour-Ahead PM2.5 Prediction")
+    if st.button("Predict all three variables", type="primary"):
+        timestamp = pd.Timestamp.combine(observation_date, observation_time)
+        hour = timestamp.hour + timestamp.minute / 60
+        doy = timestamp.dayofyear
+        row = {}
+        for name, vals in values.items():
+            for i, val in enumerate(vals):
+                suffix = "current" if i == 0 else f"lag_{i*15}m"
+                row[f"{name}_{suffix}"] = val
+        row["Hour_sin"] = np.sin(2*np.pi*hour/24)
+        row["Hour_cos"] = np.cos(2*np.pi*hour/24)
+        row["DayOfYear_sin"] = np.sin(2*np.pi*doy/365.25)
+        row["DayOfYear_cos"] = np.cos(2*np.pi*doy/365.25)
+        X = pd.DataFrame([row])[features]
+        st.subheader("Forecast results")
+        cols = st.columns(3)
+        for c, name in zip(cols, TARGETS):
+            prediction = max(0.0, float(models[name].predict(X)[0]))
+            c.metric(f"{name} after one hour", f"{prediction:.2f} {TARGETS[name]['unit']}")
+        st.caption("These are independent model estimates for one hour after the entered observation time. They are not live measurements.")
 
-    st.write(
-        "Enter the latest PM2.5 reading and the three previous "
-        "15-minute readings."
-    )
-
-    col1, col2 = st.columns(2)
-
-    with col1:
-        current = st.number_input(
-            "Current PM2.5 (µg/m³)",
-            min_value=0.0,
-            value=25.0
-        )
-
-        lag1 = st.number_input(
-            "PM2.5 15 minutes ago",
-            min_value=0.0,
-            value=24.0
-        )
-
-    with col2:
-        lag2 = st.number_input(
-            "PM2.5 30 minutes ago",
-            min_value=0.0,
-            value=23.0
-        )
-
-        lag3 = st.number_input(
-            "PM2.5 45 minutes ago",
-            min_value=0.0,
-            value=22.0
-        )
-
-    prediction_date = st.date_input("Current observation date")
-    prediction_time = st.time_input(
-        "Current observation time",
-        value=pd.Timestamp("12:00").time()
-    )
-
-    if st.button("Predict PM2.5", type="primary"):
-
-        readings = pd.Series([current, lag1, lag2, lag3])
-
-        recent_mean = readings.mean()
-        recent_std = readings.std()
-
-        prediction_month = prediction_date.month
-        prediction_hour = prediction_time.hour
-
-        input_data = pd.DataFrame([{
-            "PM2.5 (µg/m³)": current,
-            "PM2.5_Lag_1": lag1,
-            "PM2.5_Lag_2": lag2,
-            "PM2.5_Lag_3": lag3,
-            "Month": prediction_month,
-            "Hour": prediction_hour,
-            "Recent_Mean": recent_mean,
-            "Recent_Std": recent_std
-        }])
-
-        input_data = input_data[features]
-
-        prediction = model.predict(input_data)[0]
-        prediction = max(0, prediction)
-
-        st.success("Prediction completed!")
-
-        st.metric(
-            "Predicted PM2.5 after one hour",
-            f"{prediction:.2f} µg/m³"
-        )
-
-        st.caption(
-            "This is a model estimate, not a live measurement "
-            "or an official AQI value."
-        )
-
-# Data Analysis
 elif page == "Data Analysis":
-
     st.header("Historical Data Analysis")
-
-    uploaded_file = st.file_uploader(
-        "Upload your air quality CSV file",
-        type=["csv"]
-    )
-
+    uploaded_file = st.file_uploader("Upload your CPCB air quality CSV file", type=["csv"])
     if uploaded_file is not None:
-
         data = pd.read_csv(uploaded_file)
-
-        if "Timestamp" not in data.columns or "PM2.5 (µg/m³)" not in data.columns:
-            st.error("CSV must contain Timestamp and PM2.5 (µg/m³) columns.")
+        required = ["Timestamp", "PM2.5 (µg/m³)", "PM10 (µg/m³)", "RH (%)"]
+        missing = [c for c in required if c not in data.columns]
+        if missing:
+            st.error("CSV is missing required columns: " + ", ".join(missing))
             st.stop()
-
-        data["Timestamp"] = pd.to_datetime(
-            data["Timestamp"], errors="coerce", utc=True
-        )
-
-        data["PM2.5 (µg/m³)"] = pd.to_numeric(
-            data["PM2.5 (µg/m³)"], errors="coerce"
-        )
-
-        data = data.dropna(
-            subset=["Timestamp", "PM2.5 (µg/m³)"]
-        )
-
-        st.subheader("Dataset Preview")
-        st.dataframe(data.head(10), use_container_width=True)
-
-        st.subheader("PM2.5 Statistics")
-
-        st.write(data["PM2.5 (µg/m³)"].describe())
-
-        data["Month"] = data["Timestamp"].dt.month
-
-        monthly = data.groupby("Month")["PM2.5 (µg/m³)"].mean()
-
-        st.subheader("Monthly Average PM2.5")
-
-        fig, ax = plt.subplots()
-        monthly.plot(kind="bar", ax=ax)
-        ax.set_xlabel("Month")
-        ax.set_ylabel("PM2.5 (µg/m³)")
-        ax.set_title("Monthly Average PM2.5")
-        st.pyplot(fig)
-        plt.close(fig)
-
-        st.subheader("PM2.5 Trend")
-
-        fig, ax = plt.subplots()
-        ax.plot(
-            data["Timestamp"],
-            data["PM2.5 (µg/m³)"]
-        )
-        ax.set_xlabel("Date")
-        ax.set_ylabel("PM2.5 (µg/m³)")
-        ax.set_title("Historical PM2.5 Trend")
-        plt.xticks(rotation=30)
-        fig.tight_layout()
-        st.pyplot(fig)
-        plt.close(fig)
-
+        data["Timestamp"] = pd.to_datetime(data["Timestamp"], errors="coerce", utc=True)
+        for col in required[1:]:
+            data[col] = pd.to_numeric(data[col], errors="coerce")
+        data = data.dropna(subset=["Timestamp"]).sort_values("Timestamp")
+        st.subheader("Dataset preview")
+        st.dataframe(data[required].head(10), use_container_width=True)
+        for col, label in zip(required[1:], ["PM2.5", "PM10", "Relative Humidity"]):
+            st.subheader(f"{label} statistics")
+            st.write(data[col].describe())
+            fig, ax = plt.subplots(figsize=(10, 3))
+            ax.plot(data["Timestamp"], data[col], linewidth=0.7)
+            ax.set_xlabel("Date")
+            ax.set_ylabel(col)
+            ax.set_title(f"Historical {label} trend")
+            fig.tight_layout()
+            st.pyplot(fig)
+            plt.close(fig)
     else:
-        st.info("Upload your CPCB air quality CSV to view historical analysis.")
+        st.info("Upload the CPCB CSV file to view historical trends for all three variables.")
 
-# Model Performance
 elif page == "Model Performance":
-
-    st.header("Machine Learning Model Performance")
-
-    st.write("Improved Linear Regression — one-hour-ahead forecasting")
-
-    col1, col2, col3 = st.columns(3)
-
-    col1.metric("MAE", "7.15")
-    col2.metric("RMSE", "9.44")
-    col3.metric("R² Score", "-0.0034")
-
-    st.subheader("Model Comparison")
-
-    comparison = pd.DataFrame({
-        "Model": [
-            "Mean Baseline",
-            "Linear Regression",
-            "Improved Linear Regression",
-            "Random Forest",
-            "Gradient Boosting"
-        ],
-        "MAE": [12.60, 7.24, 7.15, 11.31, 8.20],
-        "RMSE": [14.47, 9.53, 9.44, 13.83, 10.35]
-    })
-
-    st.dataframe(comparison, use_container_width=True)
-
-    st.warning(
-        "The R² score is slightly negative. Although the improved "
-        "model performed better than the persistence and mean "
-        "baselines on the tested period, its forecasting ability "
-        "is still limited."
-    )
+    st.header("Three-Model Performance")
+    st.write("Evaluation uses a chronological 80% training / 20% testing split. The test set is later in time than the training set.")
+    rows = []
+    for name, m in metrics.items():
+        rows.append({
+            "Target": name,
+            "MAE": round(m["MAE"], 3),
+            "RMSE": round(m["RMSE"], 3),
+            "R²": round(m["R2"], 4),
+            "Persistence MAE": round(m["Persistence_MAE"], 3),
+            "Train samples": m["Train_samples"],
+            "Test samples": m["Test_samples"]
+        })
+    st.dataframe(pd.DataFrame(rows), use_container_width=True)
+    for name, m in metrics.items():
+        st.subheader(name)
+        c1, c2, c3 = st.columns(3)
+        c1.metric("MAE", f"{m['MAE']:.3f}")
+        c2.metric("RMSE", f"{m['RMSE']:.3f}")
+        c3.metric("R²", f"{m['R2']:.4f}")
+        if m["MAE"] >= m["Persistence_MAE"]:
+            st.warning(f"This model did not beat the persistence baseline on MAE ({m['Persistence_MAE']:.3f}).")
+        else:
+            st.success(f"This model beat the persistence baseline on MAE ({m['Persistence_MAE']:.3f}).")
+    st.caption("MAE and RMSE are in the target's own unit. R² can be negative; results should be interpreted honestly.")
 
 st.sidebar.divider()
 st.sidebar.caption("Air Quality Prediction Project")
